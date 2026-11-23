@@ -11,5 +11,6 @@ psutil>=5.9
 matplotlib>=3.8
 opencv-python-headless>=4.9; platform_system != "Linux"   # laptop; Colab (Linux) uses its own opencv-python
 minisim>=1.1
+numcodecs<0.16           # zarr 2.x (required by minisim, imported by dandi's pytest plugin) fails to import with numcodecs >= 0.16
 torch>=2.2               # patch_models.py (preinstalled on Colab; laptop: the CPU wheel)
 pytest>=8                # tests/

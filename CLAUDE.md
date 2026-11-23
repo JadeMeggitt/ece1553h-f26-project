@@ -69,7 +69,7 @@ Under `processing/ophys/`:
 
 ## Colab batch [decided]
 
-- Part 1 of `patch_model_demo.ipynb` on a CPU runtime. Code from `MyDrive/ml_project/code/` (`make_training_data.py`, `causal_registration.py`, `requirements.txt`, `cpfe_sessions.csv`, `split.json`); output uncompressed (`patches.npy`, `labels.npz` = an uncompressed zip of `.npy` arrays, `summary.json`) in `MyDrive/ml_project/train_data/`, shared with the team (57 GB free). Build on local disk, copy to Drive with `summary.json` last; skip sessions already on Drive.
+- Part 1 of `patch_model_demo.ipynb` on a CPU runtime. Code from the GitHub repo: cell 1.0 clones https://github.com/JadeMeggitt/ece1553h-f26-project into `/content/ece1553h-f26-project` (`CODE`) or pulls `main` if it is there, then installs `requirements.txt`; the repo is private, so git asks for a read-only token through `getpass`, sent as an HTTP header and never saved. Drive stays mounted for data and checkpoints. Output uncompressed (`patches.npy`, `labels.npz` = an uncompressed zip of `.npy` arrays, `summary.json`) in `MyDrive/ml_project/train_data/`, shared with the team (57 GB free). Build on local disk, copy to Drive with `summary.json` last; skip sessions already on Drive.
 - A session that fails a check is recorded in `train_data/_rejected.json`; its mouse is replaced by the next reserve of its group, recorded in `train_data/_split.json`. Drive usage is printed after every mouse.
 
 ## Models [decided; built in `patch_models.py` and Part 2 of the notebook]
