@@ -1,0 +1,19 @@
+# environments and caches
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+
+# data: downloads, decoded movies and training files are regenerated or live on Drive
+data/
+train_data/
+tests/_synth_out/
+*.log
+
+# safety net: large data formats, wherever they end up
+*.npy
+*.npz
+*.nwb
+*.avi
+*.zarr/

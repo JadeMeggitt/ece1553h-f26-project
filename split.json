@@ -1,0 +1,15 @@
+{
+  "approved": "2026-11-23",
+  "rule": "Sessions pass if C has as many rows as the raw video has frames, or exactly one fewer (the raw video's last frame is then dropped), and the per-chunk frame-match check passes. Both sessions of a mouse must pass; otherwise the mouse is replaced by the next reserve of its group, in its split.",
+  "split": {
+    "train": ["F06", "F14", "F26", "F28", "F30"],
+    "validation": ["F05"],
+    "test": ["F20", "F36"]
+  },
+  "groups": {
+    "5xFAD hemizygous / MK-801": {"mice": ["F06", "F05"], "reserves": ["F12", "F01"]},
+    "5xFAD hemizygous / saline": {"mice": ["F14", "F20"], "reserves": ["F04", "F07"]},
+    "wild type / MK-801": {"mice": ["F26", "F36"], "reserves": ["F34", "F38"]},
+    "wild type / saline": {"mice": ["F28", "F30"], "reserves": ["F40", "F48"]}
+  }
+}
