@@ -8,7 +8,7 @@
               improvement, last.pt every few minutes and at the end; resumes from last.pt),
               load_checkpoint
   evaluation  predict_session (offline, from stored patches), baselines (ROI average, ROI minus ring,
-              DeCalciOn, high-pass readout), onset_latency (matched false-alarm rate), evaluate
+              DeCalciOn, high-pass readout), lag_corr, evaluate (r with C, delay, MSE for the models)
   live        OnlineExtractor (raw frame -> CausalRegistrar with the session's saved reference ->
               patches -> model), live_loop (ms per frame for every method on one session)
 
@@ -91,7 +91,6 @@ class SessionData:
         self.sd = np.maximum(lab["sd"], 1e-3).astype(np.float32)
         self.fp = lab["footprints"].astype(np.float32)
         self.Y, self.C = lab["Y"], lab["C"]
-        self.events, self.has_events = lab["events"], lab["has_events"].astype(bool)
         self.decalcion, self.hp_readout = lab["decalcion"], lab["hp_readout"]
         self.n_cal, self.fps = int(lab["n_cal"]), float(lab["fps"])
         self.timestamps = lab["timestamps"]
@@ -362,99 +361,45 @@ def baselines(s, cells, half=3, ring=4):
     return {"ROI average": roi, "ROI minus ring": rr, "DeCalciOn": s.decalcion[cells], "high-pass readout": s.hp_readout[cells]}
 
 
-def reference_onsets(events, source, fps, gap_s=0.5):
-    """Reference onsets per cell: DRIADA events (already onsets) for real data; for MiniSim, true
-    spikes with no spike in the gap_s before (the start of each burst)."""
-    out = []
-    for e in events:
-        on = np.flatnonzero(e > 0)
-        if source == "minisim" and on.size:
-            on = on[np.r_[True, np.diff(on) > gap_s * fps]]
-        out.append(on)
-    return out
+def lag_corr(x, c, t0, max_lag):
+    """Per-row r of x[t + d] with c[t] for d = -max_lag .. max_lag, over the t with both t and
+    t + d in [t0, F): (n, 2 max_lag + 1), column max_lag is d = 0. Positive d: x lags c."""
+    x, c = np.asarray(x, np.float64), np.asarray(c, np.float64)
+    F = x.shape[1]
+    return np.stack([corr_rows(x[:, t0 + max(d, 0):F + min(d, 0)], c[:, t0 + max(-d, 0):F - max(d, 0)])
+                     for d in range(-max_lag, max_lag + 1)], 1)
 
 
-def onset_latency(traces, onsets, s, t0, fa_per_min=1.0, early=3, late=30, refractory_s=0.5, rise_lag=5):
-    """Onset latency at a matched false-alarm rate. The detector reads each trace's rise over the
-    last rise_lag frames, x[t] - x[t - rise_lag] (causal; 0 reads the level instead), normalised
-    with the calibration frames (median and MAD). A detection is an upward crossing of one global
-    threshold (then refractory_s of silence), a reference onset is hit by the first detection from
-    `early` frames before to `late` frames after it, and unmatched detections are false alarms.
-    The threshold is the lowest whose pooled false-alarm rate is at most fa_per_min per
-    cell-minute. Returns hit rate, latency (ms, from the timestamps) and threshold, on frames >= t0.
-    A rise detector, because DRIADA marks about 6 onsets per cell-minute, many during ongoing
-    transients, which a level threshold cannot separate (on F30-S1 even C itself hit 6% of them at
-    0.5 false alarms per minute with a level threshold)."""
-    traces = np.asarray(traces, np.float64)
-    if rise_lag:
-        r = np.zeros_like(traces)
-        r[:, rise_lag:] = traces[:, rise_lag:] - traces[:, :-rise_lag]
-        traces = r
-    cal = slice(0, t0)
-    z = []
-    for x in traces:
-        base = x[cal][~s.dark[cal]]
-        med = np.median(base)
-        mad = 1.4826 * np.median(np.abs(base - med)) + 1e-9
-        z.append((x - med) / mad)
-    z = np.asarray(z)
-    minutes = (s.F - t0) / s.fps / 60 * len(traces)
-    ref = int(round(refractory_s * s.fps))
-
-    def detect(th):
-        hits, lat, fa = 0, [], 0
-        for zi, on in zip(z, onsets, strict=True):
-            above = zi[t0:] > th
-            cross = np.flatnonzero(above[1:] & ~above[:-1]) + 1 + t0
-            det, last = [], -10 ** 9
-            for d in cross:
-                if d - last >= ref:
-                    det.append(d)
-                    last = d
-            det = np.array(det, int)
-            used = np.zeros(det.size, bool)
-            for e in on[on >= t0]:
-                m = np.flatnonzero(~used & (det >= e - early) & (det <= e + late))
-                if m.size:
-                    used[m[0]] = True
-                    hits += 1
-                    lat.append((s.timestamps[det[m[0]]] - s.timestamps[e]) * 1e3)
-            fa += int((~used).sum())
-        return hits, lat, fa
-
-    n_ref = int(sum((on >= t0).sum() for on in onsets))
-    lo, hi = 0.0, float(np.percentile(z[:, t0:], 99.9)) + 1
-    for _ in range(40):                                  # bisection: FA rate falls as the threshold rises
-        mid = (lo + hi) / 2
-        if detect(mid)[2] / minutes > fa_per_min:
-            lo = mid
-        else:
-            hi = mid
-    hits, lat, fa = detect(hi)
-    return {"threshold_z": round(hi, 3), "false_alarms_per_min": round(fa / minutes, 3), "reference_onsets": n_ref,
-            "hit_rate": round(hits / max(n_ref, 1), 3),
-            "latency_ms_median": round(float(np.median(lat)), 1) if lat else None,
-            "latency_ms_p25_p75": [round(float(v), 1) for v in np.percentile(lat, [25, 75])] if lat else None}
-
-
-def evaluate(s, models, device="cpu", fa_per_min=1.0, cells=None):
+def evaluate(s, models, device="cpu", cells=None, max_lag=15):
     """Every method on one session, frames after calibration only, the same cells for all:
-    median r with C (and p25 / p75), onset latency at fa_per_min false alarms per cell-minute.
-    'C (oracle)' runs the latency metric on the target itself: the ceiling for the hit rate."""
+    - r with C at zero shift (median, p25 / p75 over cells);
+    - delay: per cell, the shift d in -max_lag .. max_lag frames maximising r of x[t + d] with C[t]
+      (positive: the method lags C), in ms (d / fps); median and p25 / p75 over cells, and the
+      fraction of cells whose best shift is at the edge of the search;
+    - for the models (CNN, GRU) also the MSE against their training target Y = C / p99.
+    ms per frame comes from live_loop."""
     cells = np.arange(s.N) if cells is None else np.asarray(cells)
     t0 = s.n_cal
+    lags = np.arange(-max_lag, max_lag + 1)
     traces = {name: predict_session(m, s, cells, 0, s.F, device) for name, m in models.items()}
     traces.update(baselines(s, cells))
-    traces["C (oracle)"] = s.C[cells].astype(np.float32)
-    onsets = reference_onsets(s.events[cells], s.source, s.fps)
-    with_events = np.flatnonzero(s.has_events[cells])
+    C, Y = s.C[cells], s.Y[cells]
     rows = {}
     for name, x in traces.items():
-        r = corr_rows(x[:, t0:], s.C[cells, t0:])
-        lat = onset_latency(x[with_events], [onsets[i] for i in with_events], s, t0, fa_per_min)
+        rc = lag_corr(x, C, t0, max_lag)
+        r = rc[:, max_lag]
+        valid = ~np.isnan(rc).all(1)
+        delay = lags[np.nanargmax(rc[valid], 1)]
+        ms = delay * 1e3 / s.fps
         rows[name] = {"median_r": round(float(np.nanmedian(r)), 3),
-                      "r_p25_p75": [round(float(v), 3) for v in np.nanpercentile(r, [25, 75])], **lat}
-    return {"session": s.name, "cells": int(len(cells)), "frames_scored": int(s.F - t0), "methods": rows}, traces
+                      "r_p25_p75": [round(float(v), 3) for v in np.nanpercentile(r, [25, 75])],
+                      "delay_ms_median": round(float(np.median(ms)), 1),
+                      "delay_ms_p25_p75": [round(float(v), 1) for v in np.percentile(ms, [25, 75])],
+                      "delay_at_edge": round(float(np.mean(np.abs(delay) == max_lag)), 3)}
+        if name in models:
+            rows[name]["mse"] = round(float(np.mean((x[:, t0:].astype(np.float64) - Y[:, t0:]) ** 2)), 5)
+    return {"session": s.name, "cells": int(len(cells)), "frames_scored": int(s.F - t0), "max_lag_frames": max_lag,
+            "methods": rows}, traces
 
 
 # ============================================================================ live

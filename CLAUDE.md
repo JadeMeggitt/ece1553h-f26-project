@@ -21,7 +21,7 @@ Labels: **[verified]** = checked on the files, in the source, or by running it. 
 
 - DANDI:002047, version `0.261106.0903`. Mouse dorsal CA1, UCLA Miniscope V4.4 through a GRIN lens, GCaMP6s, 47 mice. Read NWB files with h5py, not pynwb.
 - Only the CPFE (fear paradigm) movies are raw: FFV1 lossless AVI, 600 x 600 px, 1,000 frames per AVI, about 8,934 frames (5 min) per session, about 1 GB to download, 3.2 GB as a uint8 `.npy`. The open-field movies are heavily compressed; don't use them.
-- Frame rate: 29.78 fps = mean over the raw timestamps (rounded to 1 ms, 33/34 ms steps; the median step gives a wrong 29.41). Use frame index for alignment and models; timestamps only to convert latencies to ms.
+- Frame rate: 29.78 fps = mean over the raw timestamps (rounded to 1 ms, 33/34 ms steps; the median step gives a wrong 29.41). Use frame index for alignment, models and delays (converted to ms with this frame rate).
 - About 20% of each frame is black outside the round lens; a bright band toward the upper right can clip at 255.
 - Each session: `sub-X/sub-X_ses-CPFE-X-Sn_ophys.nwb` (raw OnePhotonSeries; `external_file` lists the AVIs in `..._ophys/`, `starting_frame` gives the chunk starts; concatenate in that order) and `..._behavior+image+ophys.nwb` (processed).
 
@@ -74,16 +74,15 @@ Under `processing/ophys/`:
 
 ## Models [decided; built in `patch_models.py` and Part 2 of the notebook]
 
-- `patch_models.py`: `load_split` (Drive's `_split.json`, else `split.json`), `sessions_for`, `stage_sessions`, `SessionData`, `Sampler` (windows with no dark frame inside), `PatchCNN`, `PatchGRU`, `TrainConfig`, `train`, `load_checkpoint`, `predict_session`, `baselines`, `onset_latency`, `evaluate`, `OnlineExtractor`, `live_loop`.
-- Latency metric details: the detector reads each trace's rise over the last 5 frames, x[t] - x[t-5] (causal), normalised with the calibration frames (median, 1.4826 MAD); detections are upward crossings of one global threshold per method, then 0.5 s refractory; a reference onset is hit by the first detection from 3 frames before to 30 after; the threshold is the lowest giving at most 1 false alarm per cell-minute. Reference onsets: DRIADA events; MiniSim true spikes with no spike in the 0.5 s before. Evaluation adds a "C (oracle)" row (the metric on the target itself).
-- Why a rise detector [verified, F30-S1]: DRIADA marks 6.4 onsets per cell-minute, many tiny or during ongoing transients. With a level threshold at 0.5 false alarms per minute even C itself hit only 6% of them (high-pass readout 5%); with the rise detector the high-pass readout hits 17% at 0.5 and 22% at 1 per minute. Hit rates are bounded by the reference, so compare methods against the oracle row.
+- `patch_models.py`: `load_split` (Drive's `_split.json`, else `split.json`), `sessions_for`, `stage_sessions`, `SessionData`, `Sampler` (windows with no dark frame inside), `PatchCNN`, `PatchGRU`, `TrainConfig`, `train`, `load_checkpoint`, `predict_session`, `baselines`, `lag_corr`, `evaluate`, `OnlineExtractor`, `live_loop`.
+- **[decided 2026-11-23] Event detection is out of scope.** No onset or event-detector metric (the rise detector and its matched-false-alarm latency were removed). The DRIADA events (`events`, `has_events` in `labels.npz`) are kept only to fit MiniSim's event rate (`session_stats` also uses them for the rise and decay estimate in `kinetics`).
 - ROI baselines use the central 7 x 7 pixels and the outer 4-pixel ring of the registered patch.
 
 - One example = one neuron: its last T = 30 frames (about 1 s at 29.78 fps) of the 25 x 25 patch, plus two footprint channels (own, neighbours). Input `(patch - mu) / sd`; target `Y = C / p99`; MSE.
 - PatchCNN: T + 2 input channels. PatchGRU: per-frame encoder with 3 channels (frame, own, neighbours) and a hidden state, trained on 60-frame sequences.
 - Loader reads the per-session files by mouse split. Training copies each session from Drive to `/content` first (after checking free space) and never reads from Drive directly.
 - Online extractor: `CausalRegistrar.load_reference(labels['reference'])`, then register, cut, normalise and run the model frame by frame.
-- Evaluation, frames after calibration only, same cells for every method: correlation with C; onset latency at a matched false-alarm rate (DRIADA events for real data, true spikes for MiniSim); ms per frame for the full live loop on one test session. Baselines: ROI average, ROI minus ring, DeCalciOn, high-pass readout. OnACID-E left out for now.
+- **[decided 2026-11-23] Evaluation**, frames after calibration only, same cells for every method, three scores: (1) correlation with C for every method (median, p25 / p75 over cells), plus MSE against `Y = C / p99` (the training target) for the CNN and GRU; (2) delay: per cell, the shift d in -15 to +15 frames that maximises r of x[t + d] with C[t] (positive = the method lags C), in ms (d / fps), median and p25 / p75 over cells, plus the fraction of cells at the edge of the search; (3) ms per frame for the full live loop on one test session (`live_loop`). Baselines: ROI average, ROI minus ring, DeCalciOn, high-pass readout. OnACID-E left out for now.
 - Checkpoints to Drive every few minutes and at the end with the settings (T, patch size, channels, normalisation, train / validation / test mice); keep the best by validation score; a cell reloads a checkpoint for evaluation without retraining.
 
 ## MiniSim
