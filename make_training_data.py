@@ -18,8 +18,9 @@ build() streams frames from the .npy memmap a batch at a time (peak RAM about 2 
      full-rate traces for the frame-match check
 
 Published sample j is raw frame j. A session is used only if C has as many rows as the video has
-frames and, in every video chunk, lag 0 clearly beats lags -2, -1, +1 and +2 (frame_match_check);
-otherwise build() raises SessionRejected. Timestamps are only saved, to convert latencies to ms.
+frames and, in every video chunk, lag 0 clearly beats lags -2, -1, +1 and +2 (frame_match_check,
+with the dark frames and the LED settling after them left out); otherwise build() raises
+SessionRejected. Timestamps are only saved.
 
 Command line (laptop paths; on Colab use /content/... for --work and --out):
     python make_training_data.py sessions --out cpfe_sessions.csv
@@ -323,6 +324,7 @@ class Config:
     match_lags: tuple = (-2, -1, 1, 2)   # frame-match check: lags lag 0 must beat in every chunk
     match_win_frac: float = 0.8          # ... for at least this fraction of cells
     match_min_r0: float = 0.05           # ... with a median lag-0 correlation at least this
+    settle: int = 30            # frame-match check and trace grid: also leave out this many frames after each dark frame
     decalcion_open: int = 19    # grey opening size for the DeCalciOn background
     decalcion_thr: float = 0.3  # DeCalciOn mask: footprint pixels above this fraction of the peak
     p99_min_frac: float = 1e-3  # drop cells whose C p99 is below this fraction of the median p99
@@ -483,28 +485,43 @@ def image_offset(ours, theirs, mask, g, max_shift):
     return CausalRegistrar(ours.shape, mask=mask, g=g, max_shift=max_shift).load_reference(theirs).shift(ours)
 
 
-def frame_match_check(C, x, chunk_starts, n_frames, cfg):
+def left_out_frames(dark, n_frames, settle):
+    """(n_frames,) bool: the dark frames and the `settle` frames after each one (the LED settling),
+    left out of the frame-match check and the trace grid."""
+    out = np.zeros(n_frames, bool)
+    for t in dark:
+        out[t:t + settle + 1] = True
+    return out
+
+
+def frame_match_check(C, x, chunk_starts, n_frames, cfg, left_out=None):
     """Published sample j must be raw frame j. In every video chunk, correlate frame-to-frame
     differences of C with those of our footprint-weighted traces x at lag 0 and at cfg.match_lags
     (the same samples for every lag); lag 0 must beat each other lag for at least cfg.match_win_frac
     of the cells, with a median lag-0 correlation of at least cfg.match_min_r0. Per-cell wins, not
     a fixed gap: MiniSim's smooth true C keeps r(+-1) close to r(0), CNMF-E's C does not.
-    Returns (ok, per-chunk table)."""
+    A difference is used only if none of the frames it reads, at any lag, is in left_out (dark
+    frames and the LED settling after them: the jump as the light comes on would otherwise
+    dominate the chunk's correlations). Returns (ok, per-chunk table)."""
     m = max(abs(L) for L in cfg.match_lags)
+    lags = (0, *cfg.match_lags)
+    left_out = np.zeros(n_frames, bool) if left_out is None else np.asarray(left_out, bool)
     bounds = list(chunk_starts) + [n_frames]
     table, ok = [], True
     for c in range(len(chunk_starts)):
-        jj = np.arange(bounds[c] + m, bounds[c + 1] - m)
-        if jj.size < 30:
+        j = np.arange(bounds[c] + m + 1, bounds[c + 1] - m)          # C[j] - C[j - 1] vs x[j + L] - x[j + L - 1]
+        n_all = j.size
+        j = j[~np.any([left_out[j + L] | left_out[j + L - 1] for L in lags], axis=0)]
+        if j.size < 29:
             continue
-        dC = np.diff(C[:, jj], axis=1)
-        r = {L: rowwise_corr(dC, np.diff(x[:, jj + L], axis=1)) for L in (0, *cfg.match_lags)}
+        dC = C[:, j] - C[:, j - 1]
+        r = {L: rowwise_corr(dC, x[:, j + L] - x[:, j + L - 1]) for L in lags}
         win = {L: float(np.mean(r[0] > r[L])) for L in cfg.match_lags}
         passed = all(v >= cfg.match_win_frac for v in win.values()) and float(np.median(r[0])) >= cfg.match_min_r0
         ok &= passed
         table.append({"chunk": c, "frames": [int(bounds[c]), int(bounds[c + 1])], "pass": passed,
                       "median_r": {L: round(float(np.median(v)), 4) for L, v in r.items()},
-                      "lag0_wins": {L: round(v, 3) for L, v in win.items()}})
+                      "lag0_wins": {L: round(v, 3) for L, v in win.items()}, "left_out": int(n_all - j.size)})
     return ok, table
 
 
@@ -799,14 +816,19 @@ def build(sess, out_root, cfg=None, log=print):
     clipped = ndimage.binary_dilation((samples >= 254.5).mean(0) > 0.01)   # 1 px margin for interpolation
     del samples
 
+    # dark frames and the LED settling after them: left out of the trace grid and the frame-match check
+    left_out = left_out_frames(dark, F, cfg.settle)
+
     # --- trace grid (sanity check): median correlation of C with footprint-weighted traces of the
     # high-passed frames at every integer offset (raw frames are biased by uneven neuropil)
-    Cs = sess.C[:, t_off]
+    use = ~left_out[t_off]
+    Cs = sess.C[:, t_off[use]]
     Cc = Cs - Cs.mean(1, keepdims=True)
     Cn = np.sqrt((Cc ** 2).sum(1))
     r_cell = np.empty((N, G, G), np.float32)
     for i in range(N):
-        x = X[i] - X[i].mean(-1, keepdims=True)
+        x = X[i] if use.all() else X[i][..., use]        # no copy without dark frames: bit-identical to before
+        x = x - x.mean(-1, keepdims=True)
         r_cell[i] = (x @ Cc[i]) / (np.sqrt((x ** 2).sum(-1)) * Cn[i] + 1e-12)
     del X
     score = np.median(r_cell, 0)
@@ -904,7 +926,7 @@ def build(sess, out_root, cfg=None, log=print):
         if s % 2000 == 0:
             log(f"  pass B: {s + len(frames)}/{F} frames ({time.time() - t_start:.0f} s)")
 
-    match_ok, match_table = frame_match_check(sess.C, x_full, sess.chunk_starts, F, cfg)
+    match_ok, match_table = frame_match_check(sess.C, x_full, sess.chunk_starts, F, cfg, left_out)
     log(f"  frame-match check: {'pass' if match_ok else 'FAIL'}; lag-0 wins per chunk "
         f"{[min(r['lag0_wins'].values()) for r in match_table]}")
     if not match_ok:

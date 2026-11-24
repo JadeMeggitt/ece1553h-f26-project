@@ -9,6 +9,8 @@ round lens; the "published" footprints sit at a known offset from the cells.
   dropped frame   one frame missing from C mid-session, C one row short (so the last video frame is
                   dropped too) or the same length: rejected by the per-chunk frame-match check
   two short       C two rows short: rejected by the row-count check before any processing
+  dark start      frame_match_check alone: traces 0 on 4 dark leading frames fail chunk 0 unless the
+                  dark frames and the settling after them are left out
 
     pytest tests/                                   # from the project root
     python tests/test_build_synthetic.py [out_dir]  # the clean case, keeps the files
@@ -154,6 +156,26 @@ def test_dropped_frame_same_length_is_rejected(movie):
     print("frame-match per chunk:", [(ch["chunk"], ch["pass"], ch["lag0_wins"]) for ch in chunks])
     assert chunks[0]["pass"] and not chunks[1]["pass"] and not chunks[2]["pass"]
     assert not (out / "shifted" / "synth").exists()
+
+
+def test_frame_match_leaves_out_dark_start():
+    """As in F06-S3, F12-S1 and F01-S3: our traces are 0 on the 4 dark leading frames and jump when
+    the LED comes on. That one jump dominates chunk 0's correlations at every lag, so chunk 0 fails
+    unless the dark frames (and the settling after them) are left out; the other chunks pass either way."""
+    rng = np.random.default_rng(1)
+    n, f, starts, dark = 60, 3000, [0, 1000, 2000], [0, 1, 2, 3]
+    spikes = (rng.random((n, f)) < 0.01) * rng.uniform(1, 3, (n, f))
+    C = np.stack([np.convolve(s, np.exp(-np.arange(90) / 30))[:f] for s in spikes]) + 0.02 * rng.normal(size=(n, f))
+    x = 20 * C + rng.normal(0, 10, (n, f)) + 30000       # median lag-0 r about 0.3 per chunk, as in the real sessions
+    x[:, dark] = 0                                       # the jump at frame 4 is far larger than any frame-to-frame change
+    cfg = mtd.Config()
+    ok, table = mtd.frame_match_check(C, x, starts, f, cfg)
+    assert not ok and not table[0]["pass"] and table[1]["pass"] and table[2]["pass"]
+    left_out = mtd.left_out_frames(dark, f, cfg.settle)
+    assert left_out[:4 + cfg.settle].all() and not left_out[4 + cfg.settle:].any()
+    ok, table = mtd.frame_match_check(C, x, starts, f, cfg, left_out)
+    assert ok and all(min(ch["lag0_wins"].values()) > 0.95 for ch in table)
+    assert table[0]["left_out"] > 0 and table[1]["left_out"] == table[2]["left_out"] == 0
 
 
 if __name__ == "__main__":
