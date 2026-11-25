@@ -287,7 +287,8 @@ def train(cfg, train_sessions, val_sessions, ckpt_dir, split, device=None, log=p
             history.append({"step": step, "train_loss": float(np.mean(losses)), "val_median_r": score,
                             "minutes": round((time.time() - t0) / 60, 2)})
             losses = []
-            log(f"  step {step}: train loss {history[-1]['train_loss']:.4f}, validation median r {score:.3f}")
+            log(f"  step {step}: train loss {history[-1]['train_loss']:.4f}, validation median r {score:.3f} "
+                f"({history[-1]['minutes']} min)")
             if score > best:
                 best = score
                 save_checkpoint(ckpt_dir / "best.pt", model, None, step, settings, history, best)
