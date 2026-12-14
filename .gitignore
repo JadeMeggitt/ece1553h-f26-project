@@ -17,3 +17,7 @@ tests/_synth_out/
 *.nwb
 *.avi
 *.zarr/
+
+# experiments: training outputs are regenerated; the demo sample is the one data file kept
+experiments/runs/
+!experiments/demo/demo_sample.npz
