@@ -1,0 +1,41 @@
+{
+ "cnn": {
+  "cpu_ms": 38.333,
+  "cuda_ms": 0.74,
+  "weights": 69825
+ },
+ "gru": {
+  "cpu_ms": 5.976,
+  "cuda_ms": 0.861,
+  "weights": 53457
+ },
+ "cleaner": {
+  "cpu_ms": 0.243,
+  "cuda_ms": 0.697,
+  "weights": 18945
+ },
+ "cleaner_all": {
+  "cpu_ms": 0.211,
+  "cuda_ms": 1.13,
+  "weights": 19041
+ },
+ "hybrid": {
+  "cpu_ms": 5.059,
+  "cuda_ms": 0.903,
+  "weights": 54225
+ },
+ "gru_128": {
+  "cpu_ms": 5.976,
+  "cuda_ms": 0.861,
+  "weights": 53457
+ },
+ "cleaner_128": {
+  "cpu_ms": 0.243,
+  "cuda_ms": 0.697,
+  "weights": 18945
+ },
+ "_machines": {
+  "cpu": "AMD Ryzen 9 5900HX, 8 threads",
+  "cuda": "AMD Radeon RX 7900 XTX"
+ }
+}

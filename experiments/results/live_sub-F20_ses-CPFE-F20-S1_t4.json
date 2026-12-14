@@ -1,0 +1,123 @@
+{
+ "session": "sub-F20_ses-CPFE-F20-S1",
+ "neurons": 179,
+ "frames_timed": 2000,
+ "threads": 4,
+ "cpu": "AMD Ryzen 9 5900HX with Radeon Graphics",
+ "budget_ms": 33.58,
+ "models": {
+  "trace cleaner": "cleaner_128_s0",
+  "trace cleaner, 4 readouts": "cleaner_all_s0",
+  "hybrid": "hybrid_s0",
+  "patch GRU": "gru_128_s0",
+  "patch CNN": "cnn_s0"
+ },
+ "own_ms": {
+  "register + cut": {
+   "median": 6.37,
+   "p99": 6.78,
+   "max": 7.117
+  },
+  "hp readout, frame filter": {
+   "median": 2.302,
+   "p99": 2.473,
+   "max": 2.531
+  },
+  "hp readout, fused": {
+   "median": 0.23,
+   "p99": 0.267,
+   "max": 0.291
+  },
+  "ROI readouts": {
+   "median": 0.121,
+   "p99": 0.151,
+   "max": 0.2
+  },
+  "DeCalciOn readout": {
+   "median": 1.503,
+   "p99": 1.677,
+   "max": 1.734
+  },
+  "trace cleaner step": {
+   "median": 0.372,
+   "p99": 0.419,
+   "max": 0.658
+  },
+  "trace cleaner, 4 readouts step": {
+   "median": 0.286,
+   "p99": 0.336,
+   "max": 0.569
+  },
+  "hybrid step": {
+   "median": 5.922,
+   "p99": 7.678,
+   "max": 11.505
+  },
+  "patch GRU step": {
+   "median": 6.208,
+   "p99": 6.947,
+   "max": 8.82
+  },
+  "patch CNN step": {
+   "median": 31.672,
+   "p99": 39.426,
+   "max": 40.081
+  }
+ },
+ "pipeline_ms": {
+  "registration + cut only": {
+   "median": 6.37,
+   "p99": 6.78,
+   "max": 7.117
+  },
+  "high-pass readout, frame filter": {
+   "median": 8.685,
+   "p99": 9.148,
+   "max": 9.421
+  },
+  "high-pass readout, fused": {
+   "median": 6.603,
+   "p99": 7.006,
+   "max": 7.329
+  },
+  "all four readouts": {
+   "median": 8.244,
+   "p99": 8.698,
+   "max": 9.005
+  },
+  "trace cleaner": {
+   "median": 6.983,
+   "p99": 7.382,
+   "max": 7.688
+  },
+  "trace cleaner, 4 readouts": {
+   "median": 8.537,
+   "p99": 8.99,
+   "max": 9.284
+  },
+  "patch GRU": {
+   "median": 12.62,
+   "p99": 13.488,
+   "max": 15.122
+  },
+  "hybrid": {
+   "median": 14.176,
+   "p99": 16.159,
+   "max": 19.133
+  },
+  "patch CNN": {
+   "median": 37.996,
+   "p99": 46.007,
+   "max": 46.655
+  }
+ },
+ "fused_vs_frame_filter_readout": {
+  "min_r": 1.0,
+  "max_abs_diff_over_sd": 0.000162
+ },
+ "live_vs_offline_median_r": {
+  "trace cleaner": 0.9991,
+  "trace cleaner, 4 readouts": 0.9998,
+  "hybrid": 0.9999
+ }
+}
