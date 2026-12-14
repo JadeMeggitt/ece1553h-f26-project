@@ -10,7 +10,8 @@
   evaluation  predict_session (offline, from stored patches), baselines (ROI average, ROI minus ring,
               DeCalciOn, high-pass readout), lag_corr, evaluate (r with C, delay, MSE for the models)
   live        OnlineExtractor (raw frame -> CausalRegistrar with the session's saved reference ->
-              patches -> model), live_loop (ms per frame for every method on one session)
+              patches -> model), highpass_readout_matrix (the high-pass readout as one sparse matrix),
+              live_loop (ms per frame for every method on one session)
 
 All scores use frames after the calibration period only, and the same cells for every method.
 """
@@ -442,6 +443,31 @@ class OnlineExtractor:
         return self.last
 
 
+def highpass_readout_matrix(s, g=4):
+    """The live high-pass readout as one sparse matrix (N, H * W): readout = matrix @ registered_frame.ravel().
+    Filtering the frame and then summing it under each footprint are both linear, and the kernel is symmetric, so the
+    filter can be moved onto the footprint weights once instead of being applied to every frame: the same numbers as
+    (cut_patches(highpass(frame)) * own / own.sum()).sum(), about 10x faster per frame. Each neuron's weights cover
+    the patch plus the kernel's half-width on every side; np.pad leaves zeros there, so highpass's reflected border
+    only ever reflects zeros."""
+    from scipy import sparse
+    own = s.fp[:, 0]
+    w = own / own.sum((1, 2), keepdims=True)
+    m = (3 * g) // 2                                     # the kernel's half-width
+    H, W = s.reference.shape
+    off = np.arange(K + 2 * m) - (K + 2 * m) // 2
+    rows, cols, vals = [], [], []
+    for n, (r, c) in enumerate(s.centres):
+        wf = highpass(np.pad(w[n], m), g)
+        rr, cc = np.meshgrid(r + off, c + off, indexing="ij")
+        ok = (rr >= 0) & (rr < H) & (cc >= 0) & (cc < W)
+        rows.append(np.full(int(ok.sum()), n))
+        cols.append((rr * W + cc)[ok])
+        vals.append(wf[ok])
+    return sparse.csr_matrix((np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))), shape=(len(w), H * W),
+                             dtype=np.float32)
+
+
 def live_loop(movie_path, s, models, device="cpu", frames=None, decalcion_open=19, thr=0.3, g=4, log=print):
     """Run the full live loop on a session's raw movie (F, H, W) uint8 and time it. Registration and
     patch cutting are shared and timed once per frame; each method's own work is timed on top.
@@ -452,7 +478,7 @@ def live_loop(movie_path, s, models, device="cpu", frames=None, decalcion_open=1
     ext = {name: OnlineExtractor(m, s, device) for name, m in models.items()}
     shared = OnlineExtractor(next(iter(models.values())), s, device) if models else None
     own = s.fp[:, 0]
-    w_hp = own / own.sum((1, 2), keepdims=True)
+    w_hp = highpass_readout_matrix(s, g)
     m_dec = (own > thr).astype(np.float32)
     m_dec /= m_dec.sum((1, 2), keepdims=True)
     c, half, ring = K // 2, 3, 4
@@ -489,7 +515,7 @@ def live_loop(movie_path, s, models, device="cpu", frames=None, decalcion_open=1
         outs["DeCalciOn"][:, t] = (cut_patches(bg, s.centres, K) * m_dec).sum((1, 2))
         ms["DeCalciOn"].append(time.perf_counter() - a)
         a = time.perf_counter()
-        outs["high-pass readout"][:, t] = (cut_patches(highpass(rf, g), s.centres, K) * w_hp).sum((1, 2))
+        outs["high-pass readout"][:, t] = w_hp @ np.ascontiguousarray(rf, np.float32).ravel()
         ms["high-pass readout"].append(time.perf_counter() - a)
     reg = 1e3 * np.array(ms["register + cut"])
     table = {"register + cut": [round(float(v), 2) for v in (np.median(reg), np.percentile(reg, 99), reg.max())]}
