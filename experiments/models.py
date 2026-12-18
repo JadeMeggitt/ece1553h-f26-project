@@ -4,12 +4,14 @@
   GRU           the patch GRU of patch_models.py (PatchGRU, unchanged): one frame at a time, with a running memory
   TraceCleaner  a GRU on the neuron's readouts (one number each per frame), no pixels
   Hybrid        the patch GRU's per-frame encoder with the readouts appended to its output, then a GRU
+  Transformer   the patch GRU's per-frame encoder, then a causal Transformer over the encoded frames instead of a GRU
   build(cfg)    the model of a run config (experiments/configs.py); KIND says how predict() feeds it
 
 The attribute names match the trained checkpoints in experiments/checkpoints, so they load with load_state_dict.
 """
 import torch
 import torch.nn as nn
+import torch.nn.functional as Fn
 
 import patch_models as pm
 
@@ -17,8 +19,8 @@ from .data import READOUTS
 
 K = pm.K
 # how predict() feeds each architecture: a window of frames per output, frames one at a time with a carried state,
-# or the readouts only (no frames)
-KIND = {"cnn": "window", "gru": "state", "hybrid": "state", "cleaner": "readouts"}
+# the readouts only (no frames), or a left context of frames (the Transformer: no state, a fixed receptive field)
+KIND = {"cnn": "window", "gru": "state", "hybrid": "state", "cleaner": "readouts", "tfm": "ctx"}
 
 
 def encoder(in_ch, width, out):
@@ -81,6 +83,67 @@ class Hybrid(nn.Module):
         return self.head(out).squeeze(-1), h
 
 
+class Block(nn.Module):
+    """Pre-norm Transformer block: masked self-attention and an MLP, each with a residual connection."""
+
+    def __init__(self, d, heads):
+        super().__init__()
+        self.n1, self.n2 = nn.LayerNorm(d), nn.LayerNorm(d)
+        self.qkv, self.o = nn.Linear(d, 3 * d), nn.Linear(d, d)
+        self.mlp = nn.Sequential(nn.Linear(d, 4 * d), nn.GELU(), nn.Linear(4 * d, d))
+        self.h = heads
+
+    def forward(self, y, mask):
+        b, L, d = y.shape
+        q, k, v = self.qkv(self.n1(y)).reshape(b, L, 3, self.h, d // self.h).permute(2, 0, 3, 1, 4)
+        a = Fn.scaled_dot_product_attention(q, k, v, attn_mask=mask[None])
+        y = y + self.o(a.transpose(1, 2).reshape(b, L, d))
+        return y + self.mlp(self.n2(y))
+
+
+class CausalTransformer(nn.Module):
+    """Self-attention over the last ctx frames only (causal and banded), with a learned bias per head and distance."""
+
+    def __init__(self, d_in, d, heads=4, layers=2, ctx=32):
+        super().__init__()
+        self.inp = nn.Linear(d_in, d)
+        self.blocks = nn.ModuleList([Block(d, heads) for _ in range(layers)])
+        self.rel = nn.Parameter(torch.zeros(heads, ctx))
+        self.norm = nn.LayerNorm(d)
+        # each layer looks ctx - 1 frames back, and the layers stack: an output depends on the last rf frames
+        self.ctx, self.rf = ctx, layers * (ctx - 1) + 1
+
+    def mask(self, L, device):
+        i = torch.arange(L, device=device)
+        dist = i[:, None] - i[None, :]
+        ok = (dist >= 0) & (dist < self.ctx)
+        return self.rel[:, dist.clamp(0, self.ctx - 1)].masked_fill(~ok, float("-inf"))
+
+    def forward(self, z):
+        y = self.inp(z)
+        m = self.mask(y.shape[1], y.device)
+        for blk in self.blocks:
+            y = blk(y, m)
+        return self.norm(y)
+
+
+class Transformer(nn.Module):
+    """The patch GRU's per-frame encoder on (frame, own footprint, neighbours' footprints), then a causal Transformer
+    over the encoded frames in place of the GRU. No carried state: each output depends on the last core.rf frames."""
+
+    def __init__(self, width=16, hidden=64, heads=4, layers=2, ctx=32):
+        super().__init__()
+        self.enc = encoder(3, width, hidden)
+        self.core = CausalTransformer(hidden, hidden, heads, layers, ctx)
+        self.head = nn.Linear(hidden, 1)
+
+    def forward(self, x=None, fp=None, tr=None, h=None):
+        b, L = x.shape[:2]
+        z = torch.cat([x[:, :, None], fp[:, None].expand(b, L, 2, K, K)], 2)
+        z = self.enc(z.reshape(b * L, 3, K, K)).reshape(b, L, -1)
+        return self.head(self.core(z)).squeeze(-1), None
+
+
 def build(cfg):
     """The model of a run config."""
     a = cfg["arch"]
@@ -92,6 +155,8 @@ def build(cfg):
         return TraceCleaner(len(cfg["readouts"]), cfg.get("hidden", 64))
     if a == "hybrid":
         return Hybrid(len(cfg["readouts"]), cfg.get("width", 16), cfg.get("hidden", 64))
+    if a == "tfm":
+        return Transformer(cfg.get("width", 16), cfg.get("hidden", 64), cfg.get("heads", 4), cfg.get("layers", 2), cfg.get("ctx", 32))
     raise ValueError(f"unknown arch {a!r}")
 
 

@@ -34,9 +34,10 @@ def log(msg, f=None):
 @torch.no_grad()
 def predict(model, cfg, s, cells, t0, t1, device="cpu", cell_block=32, block=256, window_block=128):
     """Outputs (len(cells), t1 - t0). The CNN sees the window of frames ending at each frame; the GRU, the cleaner and
-    the hybrid carry their state, warmed up from t0 - 60. Dark frames repeat the previous output. Each call is padded to
-    a fixed shape (cells repeated, frames repeated at the end), so the GPU library compiles each shape once. Smaller
-    cell_block, block and window_block use less memory (the CNN holds cell_block x window_block windows at once)."""
+    the hybrid carry their state, warmed up from t0 - 60; the Transformer gets its receptive field (core.rf frames) as
+    left context. Dark frames repeat the previous output. Each call is padded to a fixed shape (cells repeated, frames
+    repeated at the end), so the GPU library compiles each shape once. Smaller cell_block, block and window_block use less
+    memory (the CNN holds cell_block x window_block windows at once)."""
     model.eval()
     kind, tri = KIND[cfg["arch"]], readout_index(cfg)
     cells = np.asarray(cells)
@@ -74,6 +75,19 @@ def predict(model, cfg, s, cells, t0, t1, device="cpu", cell_block=32, block=256
                     tr = torch.cat([tr, tr[:, -1:].expand(-1, rep, -1)], 1)
             return x, tr
 
+        if kind == "ctx":
+            ctx = model.core.rf - 1                     # frames before the first output of a block that it depends on
+            for a in range(t0, t1, block):
+                b = min(a + block, t1)
+                a0 = max(a - ctx, 0)
+                x, tr = padded(a0, b, block + (a - a0))
+                if a - a0 < ctx:                         # session start: left-pad with the first frame (not scored)
+                    rep = ctx - (a - a0)
+                    x = torch.cat([x[:, :1].expand(-1, rep, -1, -1), x], 1)
+                    tr = None if tr is None else torch.cat([tr[:, :1].expand(-1, rep, -1), tr], 1)
+                y, _ = model(x, fp, tr)
+                out[c0:c0 + nb, a - t0:b - t0] = y[:nb, ctx:ctx + (b - a)].cpu().numpy()
+            continue
         h, a = None, max(t0 - 60, 0)
         while a < t1:
             b = min(a + block, t1)
@@ -125,13 +139,14 @@ def validate(model, cfg, vset, device):
 # ============================================================================ training
 
 def train(name, cfg, train_S, val_S, logf=None, device="cpu", workers=4):
-    """Adam (learning rate 0.001) on the MSE against Y: the CNN on its window's last frame, the other models on every
-    clip frame after the warm-up. Validation every 500 steps on patch_models.validation_set; the best state is kept."""
+    """Adam (learning rate 0.001 unless the config sets lr) on the MSE against Y: the CNN on its window's last frame, the
+    other models on every clip frame after the warm-up; gradient-norm clipping if the config sets clip. Validation every
+    500 steps on patch_models.validation_set; the best state is kept."""
     torch.manual_seed(cfg["seed"])
     np.random.seed(cfg["seed"])
     model = build(cfg).to(device)
     kind = KIND[cfg["arch"]]
-    opt = torch.optim.Adam(model.parameters(), lr=1e-3)
+    opt = torch.optim.Adam(model.parameters(), lr=cfg.get("lr", 1e-3))
     warm = cfg.get("warmup", 0)
     frames = kind != "readouts"
     stream = BatchStream(train_S, cfg["length"], cfg["seed"], frames, readout_index(cfg), cfg["batch"])
@@ -148,6 +163,8 @@ def train(name, cfg, train_S, val_S, logf=None, device="cpu", workers=4):
         loss = Fn.mse_loss(out, y[:, -1]) if kind == "window" else Fn.mse_loss(out[:, warm:], y[:, warm:])
         opt.zero_grad()
         loss.backward()
+        if cfg.get("clip"):
+            torch.nn.utils.clip_grad_norm_(model.parameters(), cfg["clip"])
         opt.step()
         losses.append(loss.item())
         if step % 500 == 0 or step == cfg["steps"]:

@@ -3,7 +3,8 @@
     python -m experiments.run train cleaner_128 gru_s0 --device cuda   # train runs (a variant name trains all its seeds)
     python -m experiments.run evaluate cleaner hybrid --roles test     # score trained weights on some mice
     python -m experiments.run baselines                                # the four fixed readouts
-    python -m experiments.run speed --device cpu --threads 8           # model-only time per frame
+    python -m experiments.run speed --device cpu --threads 8           # model-only time per frame (the main table's models)
+    python -m experiments.run speed tfm --device cpu                   # the same for other variants, here the Transformer
 
 Data: converted sessions (make_training_data.py) in --data (default train_data/), split by split.json; the extra
 test mice are EXTRA_MICE, the first reserve of each group in split.json (F34 failed the frame-match check, so F38).
@@ -106,13 +107,15 @@ def cmd_speed(a, n_cells=179, warm=20, rounds=300):
     """Model-only time of one live step for n_cells neurons (registration, patch cutting and the readouts not included).
     Each distinct network is built once; then every round times one step of each network in turn, so all of them see
     the same machine state. The median over the rounds is stored for every variant that uses the network (variants that
-    differ only in training, such as gru and gru_128, share it)."""
+    differ only in training, such as gru and gru_128, share it). The variants are configs.MODELS unless others are named.
+    The Transformer has no carried state, so its step runs on each neuron's last core.rf frames, recomputed every frame
+    (no key/value caching)."""
     if a.device == "cpu":
         torch.set_num_threads(a.threads)
     dev = a.device
     out = json.loads((RESULTS / "speed.json").read_text()) if (RESULTS / "speed.json").exists() else {}
     nets, of_variant = {}, {}
-    for v in configs.MODELS:
+    for v in list(dict.fromkeys(configs.variant(n) for n in a.names)) or configs.MODELS:
         cfg = configs.RUNS[f"{v}_s0"]
         kind, ntr = KIND[cfg["arch"]], len(cfg.get("readouts", []))
         sig = (cfg["arch"], cfg.get("width"), cfg.get("hidden"), ntr, cfg["length"] if kind == "window" else None)
@@ -126,6 +129,8 @@ def cmd_speed(a, n_cells=179, warm=20, rounds=300):
         def step(model=model, fp=fp, kind=kind, ntr=ntr, L=cfg["length"], state=state):
             if kind == "window":
                 return model(torch.randn(n_cells, L, pm.K, pm.K, device=dev), fp)
+            if kind == "ctx":
+                return model(torch.randn(n_cells, model.core.rf, pm.K, pm.K, device=dev), fp)
             x = None if kind == "readouts" else torch.randn(n_cells, 1, pm.K, pm.K, device=dev)
             tr = torch.randn(n_cells, 1, ntr, device=dev) if ntr else None
             y, state["h"] = model(x, fp, tr, state["h"])
@@ -158,7 +163,7 @@ def cmd_speed(a, n_cells=179, warm=20, rounds=300):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("cmd", choices=["train", "evaluate", "baselines", "speed"])
-    ap.add_argument("names", nargs="*", help="run or variant names (train, evaluate)")
+    ap.add_argument("names", nargs="*", help="run or variant names (train, evaluate, speed)")
     ap.add_argument("--data", type=Path, default=REPO / "train_data", help="folder of converted sessions")
     ap.add_argument("--roles", default="validation,test,extra", help="which mice to score: validation, test, extra")
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
